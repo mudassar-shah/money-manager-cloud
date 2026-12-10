@@ -1374,10 +1374,11 @@ function repairOrphanedParents(data) {
 /* ===== Shared account (Section 3.21) =====
    An account may be "shared": one balance, usable on both sides. Transactions are never "shared" —
    each keeps its own side, which is what every income/expense figure filters on. */
-const accountInLedger = (a, bucket) => (a.bucket || "personal") === bucket || a.bucket === "shared";
+function accountInLedger(a, bucket) { return (a.bucket || "personal") === bucket || a.bucket === "shared"; }
+/* Plain functions, not const: loadData() runs at startup, above this line, and calls homeLedger. */
 /* The one total a shared balance is counted in, and where its adjustments are booked. */
-const homeLedger = (a) => (!a || !a.bucket ? "personal" : a.bucket === "shared" ? "business" : a.bucket);
-const ledgerLabel = (bucket) => (bucket === "shared" ? "Shared" : bucket === "business" ? "Business" : "Personal");
+function homeLedger(a) { return !a || !a.bucket ? "personal" : a.bucket === "shared" ? "business" : a.bucket; }
+function ledgerLabel(bucket) { return bucket === "shared" ? "Shared" : bucket === "business" ? "Business" : "Personal"; }
 
 /** Fixes reconciliation-adjustment transactions/categories that were saved without a bucket matching their account (older bug: business-account reconciliations leaked into the personal bucket). */
 function repairReconciliationBuckets(data) {

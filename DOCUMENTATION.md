@@ -1041,6 +1041,10 @@ When a new field is added to categories, accounts, or transactions (like `parent
 - Add / Transfer / Ignore write exactly what they say and nothing is written before a press; the already-entered hint works at 2 days and not at 3; a shared account needs a side; a bill asks first; a foreign currency asks for the amount; HTML in an alert is never rendered.
 - 375px: no sideways scroll on the Transactions tab with the card showing and the Transfer step open.
 
+**8.36 Startup with real data already saved** — run after ANY change, because code that runs inside `loadData()` executes before most of the file is initialised:
+- Put a real backup (one that has reconciliation adjustments) into `localStorage` under `moneyManagerData` *before* the app's script runs, then load the page.
+- Confirm: no console error, the lock screen appears, and after unlocking the Dashboard, Accounts and Transactions tabs all show data.
+
 ---
 
 ## 9. Setting Up Your Own Cloud Instance (for a friend, or a second device you want fully synced)
@@ -1112,6 +1116,8 @@ This mobile layout work applies to the **Cloud** copy first, since that's the on
 ---
 
 ## Change Log
+
+- **2026-12-11 (fix: app would not start after the Shared-account upload)** — `homeLedger`, `accountInLedger` and `ledgerLabel` were written as `const` arrow functions below `let db = loadData()`. `loadData` runs at startup and reaches `homeLedger` through `repairReconciliationBuckets` as soon as the saved data holds one reconciliation adjustment, so on real data the script stopped with *Cannot access 'homeLedger' before initialization*: blank Dashboard, no lock screen, no sync. No data was read, written or synced in that state. They are now ordinary `function` declarations (hoisted). **Why the tests missed it:** every suite loaded the app with empty storage and put data in afterwards. **New mandatory test (8.36):** put real data (with reconciliation adjustments) into `localStorage` *before* the app's script runs and confirm no startup error, the lock screen shows, and every tab renders. Reproduced on the uploaded file, passes on the fixed one; all other suites re-run and pass.
 
 - **2026-12-11 (Shared account, and bank alerts "To review")** — Two requests from the user.
   - **Shared account (3.21).** New account ledger value `"shared"` (2.2): one balance, pickable on both sides of the Transactions tab; each entry keeps its own side, so income/expense figures needed no change. The balance is counted once, in Total Business Balance. Account card gets **Make shared / Stop sharing**. Helpers `accountInLedger`, `homeLedger`, `sideOfTx`, `crossSides`; `repairReconciliationBuckets` no longer forces a personal entry on a shared account to business, and heals a transaction stamped `"shared"` by an older app version. No schema change (`bucket` already syncs).
