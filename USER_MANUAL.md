@@ -41,7 +41,7 @@ Either way, you'll now have a "Money Manager" icon on your home screen. Tapping 
 ### Add your accounts first
 Before entering any transactions, go to the **Accounts** tab and add each account you use — for example "Cash," "UBL," or any bank account. For each one, enter:
 - **Name** — whatever you want to call it.
-- **Ledger** — Personal or Business.
+- **Ledger** — Personal, Business, or Shared (used for both; see Section 9g).
 - **Type** — Bank, Cash, Savings, or Credit Card.
 - **Opening Balance** — how much was in it on the date you're starting to track it. If you're not sure, you can start at 0 and fix it later (see Section 9).
 - **As Of** — the date that opening balance is accurate for.
@@ -96,7 +96,33 @@ The app will refuse if the two don't make sense as a transfer — if they're not
 **A few things to know:**
 - Deleting one half of a transfer deletes both. This is on purpose: leaving one half behind would make one of your account balances wrong.
 - You can't edit one half on its own for the same reason. Delete it and re-enter it with the Transfer form.
-- Transfers work within Personal, and within Business, but not between the two — those ledgers are kept completely separate by design.
+- This form works within Personal, and within Business. To move money between Business and Personal, use the form on the Accounts tab (Section 9d).
+
+---
+
+## 4c. To Review — Entries From Your Bank's Emails
+
+When your bank emails you about a payment, it can show up in the app by itself, waiting for you. You'll see a box called **To review** at the top of the **Transactions** tab. (No box = nothing waiting.)
+
+Each line shows the date, the amount and what the bank wrote. For each one:
+
+1. Check the **account** (it's already picked; change it if it's wrong).
+2. Pick a **category**. A note is optional.
+3. Press one button:
+   - **Add** — saves it as a normal entry.
+   - **Transfer** — it was your own money moving between your accounts. Pick the other account, then **Save transfer**.
+   - **Ignore** — you don't want it (already entered, or not a real expense).
+
+**Nothing is saved until you press a button.**
+
+Good to know:
+- **"Looks already entered"** means the same amount is already on that account within 2 days. Check before adding, or press Ignore.
+- **Moving money between two of your banks** gives two emails (one says sent, one says received). Press **Transfer** on the first. The second then says "Looks already entered" — press **Ignore**.
+- **"Card bill payment"** — you already entered the card purchases one by one, so don't add the bill as an expense. Press **Ignore**, or **Transfer** if you paid it from another account.
+- For a **Shared** account the app asks **Business or Personal?**
+- New emails appear after the next sync (the script checks once an hour).
+
+This needs a one-time setup in your Google Sheet — see **INSTALL_BANK_ALERTS.md**.
 
 ---
 
@@ -517,6 +543,23 @@ This works because only *your* Google account can open that Sheet — so only yo
 Your real protection remains your **Google sign-in** and your **phone's own lock screen**. Think of this as a curtain, not a safe.
 
 Your PIN itself is never stored anywhere — only a scrambled version that can't be turned back into your digits.
+
+---
+
+## 9g. A Shared Account (Business + Personal)
+
+Some accounts are used for both — for example **Jazz cash**: business money comes in, and you also pay personal things from it.
+
+**To make an account shared:** Accounts tab → find the account → press **Make shared** → OK. That's all. Nothing you entered before changes.
+
+What happens then:
+- The account appears on **both** sides of the Transactions tab.
+- Enter something with the toggle on **Personal** → it counts as a personal expense. With the toggle on **Business** → it counts as business.
+- There is still **one balance**, and the Accounts tab shows the account once, marked **Shared**.
+- Its balance is counted once, in **Total Business Balance** (not in the personal total), so nothing is counted twice.
+- **Reconcile** and Statement Check adjustments on a shared account are booked as business.
+
+**Stop sharing** puts it back. The app won't allow this while the account has both business and personal entries.
 
 ---
 

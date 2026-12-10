@@ -55,8 +55,9 @@ Two things about the move that were verified rather than assumed:
 
 ### 2.2 Account
 ```
-{ id, name, type: "bank" | "cash" | "savings" | "credit_card", openingBalance, openingDate, color, bucket: "personal" | "business", excludeFromBalance?: true }
+{ id, name, type: "bank" | "cash" | "savings" | "credit_card", openingBalance, openingDate, color, bucket: "personal" | "business" | "shared", excludeFromBalance?: true }
 ```
+- `bucket: "shared"` — an account used for **both** business and personal money (Section 3.21). Only an *account* can be shared: a category or transaction is always `"personal"` or `"business"`.
 - `excludeFromBalance` — boolean. When true this account's balance is left out of `totalNetWorth` (Section 3.13), while every transaction logged against it still counts in full toward income/expense reporting. Used for a "previously paid" holding account. Absent/false on ordinary accounts.
 
 ### 2.3 Transaction
@@ -117,6 +118,13 @@ Two things about the move that were verified rather than assumed:
 - `action` — short verb phrase: `Added expense`, `Deleted transfer`, `Turned on App Lock`.
 - `detail` — the specifics, including before → after values on an edit.
 
+### 2.5c Inbox decision (`inboxdone`)
+```
+{ id: <Gmail message id of the alert>, status: "added" | "transfer" | "ignored", at: "YYYY-MM-DD" }
+```
+- What was decided about one bank-alert email (Section 3.22). Once a decision exists, that alert never shows in "To review" again, on any device. The alerts themselves are **not** in the app's data: they live only in the Sheet's `Inbox` tab, which the app never writes.
+- The key is all lowercase because `buildRowsForTab` looks up `db[tab.toLowerCase()]`.
+
 ### 2.6 Settings
 ```
 { currency: <main currency code>, rates: { [code]: <PKR per 1 unit> }, displayCurrencies: [code, …] }
@@ -142,7 +150,8 @@ accountBalanceBefore(accountId, date) = same, but only transactions with date < 
 
 ### 3.2 Total Net Worth / Total Business Balance
 ```
-totalNetWorth(bucket) = Σ accountCurrentBalance(a.id)  for every account where account.bucket === bucket
+totalNetWorth(bucket) = Σ accountCurrentBalance(a.id)  for every account where homeLedger(account) === bucket
+homeLedger(account)   = "business" if account.bucket === "shared", otherwise account.bucket   (Section 3.21)
 ```
 The personal figure (`totalNetWorth("personal")`) is shown as **"Total Balance (Personal)"** on the **Accounts tab** (Section 3.3a) — not on the Dashboard. The business figure (`totalNetWorth("business")`) is shown as "Total Business Balance" on the Business tab (Section 3.8), same as always. These never overlap.
 
@@ -194,7 +203,7 @@ if |diff| >= 0.01:
 ```
 This is the only mechanism that creates a transaction automatically. It exists to correct drift between what the app calculated and your actual bank/cash balance.
 
-The adjustment transaction (and its "Balance Adjustment" category) always take the **same `bucket` as the account being reconciled** — reconciling a business account creates a business-bucket adjustment, so it shows up in the Business tab, never in the personal Dashboard/Yearly Report, and vice versa. `repairReconciliationBuckets()` runs on every `loadData()` (and after every Cloud Sync pull) to self-heal any reconciliation transaction whose bucket doesn't match its account, in case one was ever saved incorrectly.
+The adjustment transaction (and its "Balance Adjustment" category) always take the **same `bucket` as the account being reconciled** — reconciling a business account creates a business-bucket adjustment, so it shows up in the Business tab, never in the personal Dashboard/Yearly Report, and vice versa. `repairReconciliationBuckets()` runs on every `loadData()` (and after every Cloud Sync pull) to self-heal any reconciliation transaction whose bucket doesn't match its account, in case one was ever saved incorrectly. On a **shared** account the adjustment goes to `homeLedger` (business), and the repair accepts either side there (Section 3.21).
 
 **Important subtlety, verified by testing (Section 8.5):** the adjustment is dated *at the statement date you reconciled for*, not "today." So `accountBalanceAsOf(accountId, statementDate)` will equal your entered actual balance immediately after — but `accountCurrentBalance` (all-time) will only equal it too if there are no transactions dated *after* the statement date. If you reconcile a past date while newer transactions already exist, the all-time balance correctly continues to include those newer transactions on top of the correction. This is expected, not a bug — reconciling "as of 10 July" does not claim anything about your balance today if you've logged transactions since.
 
@@ -432,6 +441,8 @@ Mechanically it reuses Section 3.10 exactly — one shared `transferId`, both ha
 
 `Mark as Transfer` (3.10) also accepts cross-ledger pairs, so movements already entered by hand can be corrected retroactively.
 
+**With a shared account (3.21)** the shared half takes the side *opposite* the other account, so Jazz cash → Meezan stays a Business → Personal transfer exactly as before Jazz cash became shared. Two shared accounts are refused (there is no way to tell the direction).
+
 ### 3.15 Multi-currency — currency belongs to the account
 
 **The problem.** The user plans to move abroad (Dubai, Saudi, possibly UK) and wants to keep using this app for life. Before this change the app had **one global currency setting used only to choose a symbol**: every amount was a bare number with no currency attached. Switching the setting from PKR to AED would have relabelled Rs 194,553 as "AED 194,553" and then **added rupees to dirhams** in every total — a silently wrong figure, which is worse than an obvious error because it looks authoritative.
@@ -630,16 +641,81 @@ Download CSV   the rows shown: Date, From, To, Amount, Currency, Note.
 Business ↔ Business transfers (e.g. HBL → BAF) are not one of the two options and are not listed; they stay visible on the Transactions tab (Business) as before.
 **No suggestions or fixes on this tab (removed 2026-10-31 at the user's request).** The first version also detected one-sided transfers, likely unmarked pairs and broken halves, with buttons to fix them; the user found that confusing and did not want it. The tab now only lists. The `notTransfer` field stays in the data and the Sheet schema (2.3) so existing rows keep loading and syncing unchanged, but nothing sets it any more.
 
+### 3.21 Shared account — one account used for business and personal
+
+**Why.** Jazz cash receives business money and also pays personal expenses. As a Business account it could only be picked on the Business side, so a personal lunch paid from it had to be filed as business or routed through a fake transfer.
+
+**Model.** `account.bucket = "shared"`. Nothing else is new: the *transaction's* own `bucket` already says whose money it was, and every income/expense figure already filters on that. So an entry made on the Personal side counts as personal, one made on the Business side counts as business, and both move the same single balance.
+
+```
+accountInLedger(a, side) = a.bucket === side  OR  a.bucket === "shared"     (which lists it appears in)
+homeLedger(a)            = "business" for a shared account, else a.bucket   (where its ONE balance is totalled)
+sideOfTx(t)              = t.bucket if its account is shared, else the account's bucket   (transfer direction)
+```
+
+| Place | Shared account |
+|---|---|
+| Transactions tab: Account box, filter, Move to Account, Transfer form | listed on both sides |
+| Accounts tab: list, carry-forward | once, with a **Shared** badge |
+| Dashboard, Business tab, Yearly Report: account lists | listed on both, showing its one full balance (these lists have no total) |
+| Total Balance (Personal) / Total Business Balance | counted **once, in the Business total** |
+| Income, expenses, budgets, charts, deals | no change: they follow the transaction's `bucket` |
+| Transfer Between Business and Personal (3.14) | own "Shared" group; takes the side opposite the other account |
+| Transfers tab (3.20) | direction comes from the half's own `bucket` |
+| Reconcile, Statement Check adjustment (3.6, 3.19) | the adjustment is booked as business |
+| Statement Check list | shows every entry of both sides, each labelled Business or Personal |
+
+**Why the Business total?** One balance can be counted in one total only, or it would be added twice. Jazz cash is already in the Business total, so making it shared changes no figure anywhere.
+
+**Switching.** The account card has **Make shared** / **Stop sharing** (accounts have no edit form). Existing transactions keep their `bucket`. *Stop sharing* goes back to the side its entries are on; it is refused while the account has entries on both sides, because the other side's entries would then sit on an account that side can no longer pick.
+
+**Old app versions.** A device still running an older cached version does not know `"shared"`: the account disappears from its pick lists (no data is lost) and it could stamp `"shared"` on a reconciliation adjustment. `repairReconciliationBuckets` therefore resets any transaction whose bucket is neither side to `homeLedger`. Reload every device once after this goes live.
+
+### 3.22 Bank alerts — the Inbox tab and "To review"
+
+**Why.** Card and bank movements arrive as emails. Typing them again is slow and things get missed. A small Google Apps Script copies each new alert into the Sheet; the app shows it for a decision. No AI and no outside service is involved.
+
+```
+bank email → Gmail → Apps Script (hourly) → Sheet tab "Inbox" → app: "To review" → Add / Transfer / Ignore
+```
+
+**The script** (`bank-alerts.gs`, pasted into the Sheet's own Apps Script; runs as the Google account that receives the alerts and owns the Sheet):
+- `install()` is run once by hand. It stores the install time, creates the `Inbox` tab and the hourly trigger. Running it again keeps the **original** install time and never makes a second trigger.
+- It reads **only messages dated after the install time**. This is checked per message, because Gmail groups many alerts with the same subject into one thread.
+- Only exact sender addresses are accepted, spam is skipped, and a message id already in the tab is never added twice. It only ever **appends** to `Inbox` and touches no other tab.
+- All cells are written as **text**: a Gmail id can look like a number (`19e5…`) and a date would be reformatted, either of which would break it when read back. A leading `= + - @` in a merchant name is removed so it can't become a formula.
+- An alert that clearly reports a transaction but can't be read is added with `kind = check`, so a changed bank format shows up instead of silently losing entries. Logins, OTPs, e-statements, promos and declined cards are skipped.
+
+Columns: `id, date, account, type, amount, currency, details, kind, addedAt`. `kind` is blank, `bill` (a credit-card bill payment) or `check` (couldn't be read).
+
+| Sender | Alert | Account |
+|---|---|---|
+| `no-reply@meezanbank.com` | Debit / Credit / RAAST alerts, "received in your MBL account", International E-Commerce | by the account's last 4 digits (map at the top of the script) |
+| `admin.ebanking@ubl.com.pk` | Transaction Alert | UBL |
+| `hbl-creditcards@hbl.com` | Transaction Conducted; Payment Received (`bill`) | HBL |
+| `email.notification@bankalfalah.com` | Credit Card Transaction Details | BAF |
+
+**The app's side — read-only by design.** The wipe of 24 October (5.1a) came from overlapping writes, so `Inbox` is **not** in `SHEET_TABS`: the app never creates, rewrites or clears it. `readInbox()` fetches it on its own *after* a sync has finished; a missing tab or a failed read is ignored and can never fail a sync. Only the decisions (`inboxdone`, 2.5c) are the app's data, and they sync like every other list. Rows are held in memory only, so the list appears after the first sync of a session.
+
+**To review** is a card at the top of the Transactions tab, hidden when there is nothing to review. Each row shows the date, amount and the bank's text, with the account (preset, can be changed), category and note. A **Business or Personal?** choice appears only when a shared account is involved, and has no preset.
+- **Add** → one ordinary transaction dated on the bank's date. **Transfer** → asks for the other account, then writes a normal pair (3.10). **Ignore** → only the decision is stored. Nothing becomes a transaction until one of these is pressed.
+- **Looks already entered**: the same account, direction and amount exists within ±2 days. A hint only. It is also what appears on the second alert of a move between two own accounts (one bank says sent, the other says received): Transfer the first, Ignore the second.
+- **Card bill payment** (`kind = bill`, or an outgoing payment whose text mentions a credit-card bill): the purchases were already booked one by one, so Add asks for confirmation first. Ignore it, or Transfer it if it was paid from another own account.
+- If the alert's currency isn't the account's currency, the row asks for the amount in the account's currency instead of guessing.
+- Transaction ids are derived from the alert (`bank-<id>`, partner half `bank-<id>-2`), so two offline devices adding the same alert merge into one entry rather than two.
+- Email text is untrusted: ids, dates and types are validated, and angle brackets, double quotes and backticks are removed before the text is shown or stored.
+
 ## 4. Business Rules / Invariants (must hold at all times)
 
 1. A category with subcategories cannot itself have a `parentId` (Section 2.1).
-2. Every category, account, and transaction has a `bucket` — `"personal"` or `"business"` — and personal/business data never appear in each other's reports. The **Dashboard and Budgets are personal-only**; the **Business tab is business-only**; the **Yearly Report shows one ledger at a time via its own toggle** (Section 3.7). What is forbidden is *mixing* two ledgers in one figure or one list, never offering a switch between them. The **Categories** and **Transactions** tabs each show only one ledger at a time via a Personal/Business toggle (`categoriesLedger` / `transactionsLedger`) — there is no "all ledgers" mixed view for either, and new items always take the bucket of whichever toggle is currently active (no per-item ledger picker in the Add form).
+2. Every category, account, and transaction has a `bucket` — `"personal"` or `"business"` (an *account* may also be `"shared"`, Section 3.21; a transaction never is) — and personal/business data never appear in each other's reports. The **Dashboard and Budgets are personal-only**; the **Business tab is business-only**; the **Yearly Report shows one ledger at a time via its own toggle** (Section 3.7). What is forbidden is *mixing* two ledgers in one figure or one list, never offering a switch between them. The **Categories** and **Transactions** tabs each show only one ledger at a time via a Personal/Business toggle (`categoriesLedger` / `transactionsLedger`) — there is no "all ledgers" mixed view for either, and new items always take the bucket of whichever toggle is currently active (no per-item ledger picker in the Add form).
 3. Deleting a category or account is blocked if any transaction or budget still references it — the app never silently orphans a transaction.
 4. `order` values are unique within a sibling group; `ensureCategoryOrder` repairs any category missing an `order` value on every load.
 5. Every field that exists in the local data model and is used anywhere in the app **must** also exist in the Cloud Sync schema (Section 5) if it needs to survive syncing. This is the single most important rule in this document — see Section 6.
 6. A `transferId` never exists on a lone transaction — it is always present on exactly two rows (one income, one expense, equal amounts, different accounts, same bucket, same date). A single orphaned half silently corrupts an account balance, so deletion of either half always removes both (Section 3.10).
 7. Transfers are excluded from every *income/expense* figure but included in every *balance* and *account inflow/outflow* figure. The Accounts tab and Yearly Report account tables compute closing balances from their own inflow/outflow sums, so excluding transfers there would make those rows stop adding up — see the two tables in Section 3.10 before touching any total.
 8. Any transaction/category created automatically by the app on your behalf (reconciliation adjustments, Section 3.6; transfer halves and their `Transfer` categories, Section 3.10) must be tagged with the same `bucket` as whatever triggered it — auto-created records are just as capable of leaking across the personal/business boundary as manually entered ones, and are easier to miss during testing because the user didn't type them in directly.
+9. The app never writes to, clears or creates the Sheet's `Inbox` tab, and the script never touches any other tab (Section 3.22). Each tab has exactly one writer.
 
 ---
 
@@ -653,6 +729,8 @@ Your Google Sheet has one tab per entity. The exact columns, in order, that get 
 | `Accounts` | `id, name, type, openingBalance, openingDate, color, bucket, excludeFromBalance, currency` |
 | `Transactions` | `id, type, date, accountId, categoryId, amount, description, isReconciliation, bucket, transferId, ref, panel, credits, clearedOn, notTransfer` |
 | `Statements` | `id, accountId, month, openingBalance, closingBalance, status, checkedAt` (Section 3.19) — three-way merged by `id` like the other lists |
+| `InboxDone` | `id, status, at` (Section 2.5c) — three-way merged by `id` like the other lists |
+| `Inbox` | **Not the app's tab.** Written only by the bank-alert script, read-only for the app, deliberately absent from `SHEET_TABS` (Section 3.22) |
 | `Budgets` | `id, categoryId, month, amount` |
 | `Reconciliations` | `id, accountId, date, actualBalance, computedBefore, diff` |
 | `Logs` | `id, at, device, action, detail` — capped at the newest 400 rows (Section 3.17) |
@@ -950,6 +1028,19 @@ When a new field is added to categories, accounts, or transactions (like `parent
 - **Deletion**: delete one half and confirm the confirmation dialog names the other half and that both are removed, leaving both account balances correct. Confirm clicking Edit on a transfer half is blocked with an explanatory message.
 - **Round-trip (8.7)**: sync, confirm `transferId` survives on both halves with the same value, and that the pair is still excluded from Income/Expenses after a pull. A blank `transferId` must come back as a normal transaction, not a transfer.
 
+**8.34 Shared account (Section 3.21)**
+- Make a business account shared: both totals, all balances and all income/expense figures stay exactly the same; the account appears once on the Accounts tab and on both sides of the Transactions tab.
+- An expense entered on the Personal side raises personal expenses only; on the Business side, business only; both lower the same balance.
+- Transfer form on either side; Business ↔ Personal form in both directions; two shared accounts refused. Transfers tab shows the right direction and kind for each.
+- Reconcile and Statement Check on a shared account book to business; `loadData` and a sync leave personal entries on it personal.
+- Stop sharing is refused with entries on both sides and otherwise returns to the side in use. `"shared"` survives the round trip (8.7).
+
+**8.35 Bank alerts (Section 3.22)**
+- Script: every sample format gives the right account, direction, amount, date and details; logins, OTP, promos, declined cards and look-alike senders give nothing; messages before the install time are never added even when their thread matches; a second run adds nothing; a second `install()` keeps the first install time and one trigger; an unreadable alert becomes `check`; a merchant starting with `=` can't become a formula.
+- App: no write or clear request ever names `Inbox`; a sync works with no `Inbox` tab and with a failing read; decisions survive the round trip and hide the row on another device.
+- Add / Transfer / Ignore write exactly what they say and nothing is written before a press; the already-entered hint works at 2 days and not at 3; a shared account needs a side; a bill asks first; a foreign currency asks for the amount; HTML in an alert is never rendered.
+- 375px: no sideways scroll on the Transactions tab with the card showing and the Transfer step open.
+
 ---
 
 ## 9. Setting Up Your Own Cloud Instance (for a friend, or a second device you want fully synced)
@@ -1021,6 +1112,15 @@ This mobile layout work applies to the **Cloud** copy first, since that's the on
 ---
 
 ## Change Log
+
+- **2026-12-11 (Shared account, and bank alerts "To review")** — Two requests from the user.
+  - **Shared account (3.21).** New account ledger value `"shared"` (2.2): one balance, pickable on both sides of the Transactions tab; each entry keeps its own side, so income/expense figures needed no change. The balance is counted once, in Total Business Balance. Account card gets **Make shared / Stop sharing**. Helpers `accountInLedger`, `homeLedger`, `sideOfTx`, `crossSides`; `repairReconciliationBuckets` no longer forces a personal entry on a shared account to business, and heals a transaction stamped `"shared"` by an older app version. No schema change (`bucket` already syncs).
+  - **Bank alerts (3.22).** New file `bank-alerts.gs` (Google Apps Script, hourly, run by the user in the Sheet's own account) appends new bank-alert emails to a Sheet tab `Inbox`. The app reads that tab **read-only** after each sync and shows a **To review** card on the Transactions tab with Add / Transfer / Ignore. New synced list `inboxdone` / tab `InboxDone` (2.5c) added to `SHEET_TABS`, `coerceTypesFromSheet`, `MERGE_LISTS`, `MERGE_TAB`, `loadData` and backup import. `Inbox` is deliberately **not** in `SHEET_TABS` (Section 4 rule 9).
+  - Also: a very long category name could push the Transactions tab wider than a phone (it did so before this change too); the form's boxes are now capped at the screen width.
+  - **Verified** in headless Chrome: 8.34 (64 checks), 8.35 script (150 checks: every sample format three ways — as received, on one line, and with values on the next line — plus install cut-off, de-duplication, paging, formula guard) and app (66 checks, including "no write or clear names Inbox" and the Inbox tab byte-identical after syncs); existing behaviour re-checked (19: write-before-clear, mass-loss pause, wiped-Sheet restore, PIN survives, Mark as Transfer, statement ticks, CSV). On the real backup of 24 October every tab's HTML for four months, both ledgers, every Statement Check panel, and the rows pushed to the Sheet are identical before and after (184 comparisons, 0 differences). Measured in a 375px frame: no sideways scroll on any tab, with the To review card showing every kind of row.
+  - **Not verified here:** the script has not been run inside Google (only against copies of real alert texts with Google's services faked), and the live Sheet/app were not touched. The first real alerts after install should be checked by eye.
+  - **Copies:** Cloud copy only. The PC and iPhone copies (`D:\money-manager`) are not on this machine and were not changed; a backup containing a shared account would show that account on neither side there.
+  - **After upload:** reload the app once on every device (an older cached version does not know `"shared"`).
 
 - **2026-10-31 (Transfers tab — suggestions removed)** — The user still saw the suggestions (one-sided / likely pair / broken) and does not want them at all. Removed from the tab with their buttons and code (`completeOneSided`, `markLikelyPair`, `dismissTransferSuggestion`, `unmarkBrokenTransfer`, `guessOtherAccount`); `transferAnalysis` replaced by `transferPairs`. The tab is now only the month, the two options, totals, list and Download CSV. No data changed; `notTransfer` stays in the schema. Section 3.20, tests 8.32/8.33 updated.
 

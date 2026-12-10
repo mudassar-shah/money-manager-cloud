@@ -123,6 +123,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .primary-btn { background: var(--accent); color: white; border: none; padding: 10px 18px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px; }
 .primary-btn:hover { background: var(--accent-dark); }
 .tx-form input, .tx-form select { min-width: 140px; }
+/* A long category name must not push the page wider than a phone (10.4a). */
+.tx-form label, .tx-form input, .tx-form select, .tx-filters input, .tx-filters select { max-width: 100%; }
 .tx-filters { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .tx-filters input, .tx-filters select { padding: 8px 10px; }
 .cat-search { font-weight: 400; }
@@ -250,6 +252,18 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .account-card-top { flex-wrap: wrap; gap: 8px; }
 .account-card-top > div:first-child { min-width: 0; }
 .account-actions { flex-wrap: wrap; }
+/* To review (Section 3.22) */
+.inbox-row { border-top: 1px solid var(--border); padding: 12px 0; }
+.inbox-row:first-child { border-top: none; padding-top: 0; }
+.inbox-top { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.inbox-top > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.inbox-top .amount { white-space: nowrap; }
+.inbox-flag { font-size: 13px; color: #b45309; margin-top: 4px; overflow-wrap: anywhere; }
+.inbox-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.inbox-fields select, .inbox-fields input { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.inbox-actions button { padding: 7px 14px; font-size: 13px; }
+.inbox-actions .plain { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
 .toast { position: fixed; bottom: 24px; right: 24px; background: #171a2b; color: white; padding: 12px 18px; border-radius: 8px; font-size: 14px; opacity: 0; transform: translateY(10px); transition: opacity .2s, transform .2s; pointer-events: none; box-shadow: var(--shadow); max-width: calc(100vw - 48px); z-index: 50; }
 .toast.show { opacity: 1; transform: translateY(0); }
 .sync-status-card { display: flex; align-items: center; gap: 12px; }
@@ -430,6 +444,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
             <select id="accBucket">
               <option value="personal">Personal</option>
               <option value="business">Business</option>
+              <option value="shared">Shared (Business + Personal)</option>
             </select>
           </label>
           <label>Type
@@ -568,6 +583,12 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
           <button class="ledger-btn" data-bucket="business" onclick="setTransactionsLedger('business')">Business</button>
         </div>
       </header>
+
+      <!-- Bank alerts waiting for a decision (Section 3.22). Hidden when there are none. -->
+      <div class="card" id="inboxCard" style="display:none;">
+        <h2>To review (<span id="inboxCount">0</span>)</h2>
+        <div id="inboxList"></div>
+      </div>
 
       <div class="card">
         <h2>Add Transaction</h2>
@@ -1286,6 +1307,8 @@ function loadData() {
   if (!Array.isArray(data.reconciliations)) data.reconciliations = [];
   /* Data saved before Statement Check existed simply has no statements yet (3.19). */
   if (!Array.isArray(data.statements)) data.statements = [];
+  /* Decisions on bank alerts (2.5c). */
+  if (!Array.isArray(data.inboxdone)) data.inboxdone = [];
   /* Data saved before the log existed simply starts with an empty one (3.17). */
   if (!Array.isArray(data.logs)) data.logs = [];
   if (data.accounts.length === 0) {
@@ -1348,14 +1371,25 @@ function repairOrphanedParents(data) {
   return repaired;
 }
 
+/* ===== Shared account (Section 3.21) =====
+   An account may be "shared": one balance, usable on both sides. Transactions are never "shared" —
+   each keeps its own side, which is what every income/expense figure filters on. */
+const accountInLedger = (a, bucket) => (a.bucket || "personal") === bucket || a.bucket === "shared";
+/* The one total a shared balance is counted in, and where its adjustments are booked. */
+const homeLedger = (a) => (!a || !a.bucket ? "personal" : a.bucket === "shared" ? "business" : a.bucket);
+const ledgerLabel = (bucket) => (bucket === "shared" ? "Shared" : bucket === "business" ? "Business" : "Personal");
+
 /** Fixes reconciliation-adjustment transactions/categories that were saved without a bucket matching their account (older bug: business-account reconciliations leaked into the personal bucket). */
 function repairReconciliationBuckets(data) {
   let repaired = 0;
   data.transactions.forEach((t) => {
-    if (!t.isReconciliation) return;
+    const validSide = !t.bucket || t.bucket === "personal" || t.bucket === "business";
+    if (!t.isReconciliation && validSide) return;
     const acc = data.accounts.find((a) => a.id === t.accountId);
-    if (!acc) return;
-    const correctBucket = acc.bucket || "personal";
+    /* An app version from before shared accounts could stamp "shared" on an adjustment (3.21). */
+    if (!acc) { if (!validSide) { t.bucket = "personal"; repaired++; } return; }
+    if (acc.bucket === "shared" && validSide) return;
+    const correctBucket = homeLedger(acc);
     if ((t.bucket || "personal") !== correctBucket) {
       t.bucket = correctBucket;
       repaired++;
@@ -1734,7 +1768,7 @@ function renderAccountBreakdown() {
   body.innerHTML = db.accounts.map((a) => {
     const own = a.currency || main;
     const bal = accountCurrentBalance(a.id);
-    const badges = `<span class="account-type-badge">${(a.bucket || "personal") === "business" ? "Business" : "Personal"}</span>` +
+    const badges = `<span class="account-type-badge">${ledgerLabel(a.bucket)}</span>` +
       (a.excludeFromBalance ? `<span class="account-type-badge" title="Kept out of Total Balance, but this is still a real balance.">not in total</span>` : "");
     const cells = cols.map((code) => {
       /* The native figure is a fact, so it stays neutral and strong; converted ones are tinted with
@@ -1788,7 +1822,7 @@ function accountBalanceBefore(accountId, dateStr) { const acc = getAccount(accou
    A missing rate excludes that account and raises a warning rather than being counted 1:1. */
 function totalNetWorth(bucket) {
   return round2(db.accounts
-    .filter((a) => (a.bucket || "personal") === (bucket || "personal") && !a.excludeFromBalance)
+    .filter((a) => homeLedger(a) === (bucket || "personal") && !a.excludeFromBalance)
     .reduce((sum, a) => {
       const code = a.currency || mainCurrency();
       const v = convertAmount(accountCurrentBalance(a.id), code, mainCurrency());
@@ -1855,6 +1889,8 @@ document.getElementById("importFile").addEventListener("change", (e) => {
       if (!Array.isArray(parsed.accounts)) parsed.accounts = [];
       if (!Array.isArray(parsed.reconciliations)) parsed.reconciliations = [];
       if (!Array.isArray(parsed.statements)) parsed.statements = [];
+      /* A backup from before bank alerts must not bring already-decided alerts back (3.22). */
+      if (!Array.isArray(parsed.inboxdone)) parsed.inboxdone = db.inboxdone || [];
       /* Logged onto the IMPORTED data, so the record of the import survives in what replaced it. */
       db = parsed;
       if (!Array.isArray(db.logs)) db.logs = [];
@@ -1907,7 +1943,7 @@ function renderDashboard() {
 
 function renderAccountsOverview(wrapId, bucket) {
   const wrap = document.getElementById(wrapId);
-  const accounts = db.accounts.filter((a) => (a.bucket || "personal") === (bucket || "personal"));
+  const accounts = db.accounts.filter((a) => accountInLedger(a, bucket || "personal"));
   if (accounts.length === 0) { wrap.innerHTML = `<div class="empty-state">No ${bucket} accounts yet. Add one from the Accounts tab.</div>`; return; }
   wrap.innerHTML = accounts.map((a) => {
     const bal = accountCurrentBalance(a.id);
@@ -2086,13 +2122,24 @@ function deleteAccount(id) {
    is used constantly for same-ledger moves, this one rarely for cross-ledger. The defining
    difference is that each half takes the bucket of ITS OWN account rather than any active toggle. */
 function populateCrossAccountSelect(selectEl) {
-  const groups = ["personal", "business"].map((b) => {
+  const groups = ["personal", "business", "shared"].map((b) => {
     const accs = db.accounts.filter((a) => (a.bucket || "personal") === b);
     if (!accs.length) return "";
-    const label = b === "personal" ? "Personal" : "Business";
+    const label = ledgerLabel(b);
     return `<optgroup label="${label}">${accs.map((a) => `<option value="${a.id}">${a.name}</option>`).join("")}</optgroup>`;
   }).join("");
   selectEl.innerHTML = groups;
+}
+
+/* [from side, to side] when the pair crosses Business <-> Personal, else null. A shared account takes
+   the side opposite the other account (3.21). */
+function crossSides(from, to) {
+  const f = from.bucket || "personal", t = to.bucket || "personal";
+  const opposite = (b) => (b === "business" ? "personal" : "business");
+  if (f === "shared" && t === "shared") return null;
+  if (f === "shared") return [opposite(t), t];
+  if (t === "shared") return [f, opposite(f)];
+  return f === t ? null : [f, t];
 }
 
 document.getElementById("crossForm").addEventListener("submit", (e) => {
@@ -2105,11 +2152,12 @@ document.getElementById("crossForm").addEventListener("submit", (e) => {
   const from = getAccount(fromId), to = getAccount(toId);
   if (!from || !to) { alert("Pick both a From and a To account."); return; }
   if (fromId === toId) { alert("The From and To accounts must be different."); return; }
-  const fromBucket = from.bucket || "personal", toBucket = to.bucket || "personal";
-  if (fromBucket === toBucket) { alert(`Both accounts are on the ${fromBucket} side.\n\nThis form is only for moving money between business and personal. For a transfer within the same side, use the Transfer form on the Transactions tab.`); return; }
+  const sides = crossSides(from, to);
+  if (!sides) { alert(`Both accounts are ${from.bucket === "shared" ? "shared" : `on the ${from.bucket || "personal"} side`}.\n\nThis form is only for moving money between business and personal. For a transfer within the same side, use the Transfer form on the Transactions tab.`); return; }
   if (!date || isNaN(amount) || amount <= 0) { alert("Enter a date and a positive amount."); return; }
   const description = typed || `Transfer: ${from.name} → ${to.name}`;
   const transferId = uid();
+  const [fromBucket, toBucket] = sides;
   /* Each half belongs to its own account's ledger — that is what makes this cross-ledger, and it
      keeps each half wholly inside its own ledger's reports (Section 4 rule 2). */
   /* Different currencies mean different amounts on each side (Section 3.15). */
@@ -2232,6 +2280,27 @@ function toggleAccountExclude(accountId) {
   renderAccountsView(); renderAll();
   toast(acc.excludeFromBalance ? `"${acc.name}" is no longer counted in Total Balance` : `"${acc.name}" is counted in Total Balance again`);
 }
+/* Business/Personal <-> Shared (3.21). Entries already made keep their own side. */
+function toggleAccountShared(accountId) {
+  const acc = getAccount(accountId);
+  if (!acc) return;
+  if (acc.bucket !== "shared") {
+    const was = ledgerLabel(acc.bucket);
+    if (!confirm(`Use "${acc.name}" for both business and personal?\n\nIt will appear on both sides of the Transactions tab, with one balance. Entries already in it stay ${was}.${homeLedger(acc) === "personal" ? "\n\nIts balance will move from Total Balance (Personal) to Total Business Balance." : ""}`)) return;
+    acc.bucket = "shared";
+    logAction("Made account shared", `${acc.name} · was ${was}`);
+  } else {
+    const sides = Array.from(new Set(db.transactions.filter((t) => t.accountId === accountId).map((t) => t.bucket || "personal")));
+    if (sides.length > 1) { alert(`"${acc.name}" has both business and personal entries, so it has to stay shared.`); return; }
+    const to = sides[0] || "business";
+    if (!confirm(`Make "${acc.name}" a ${ledgerLabel(to)} account again?`)) return;
+    acc.bucket = to;
+    logAction("Stopped sharing account", `${acc.name} · now ${ledgerLabel(to)}`);
+  }
+  saveData();
+  renderAccountsView(); renderAll();
+  toast(`"${acc.name}" is now ${ledgerLabel(acc.bucket)}`);
+}
 function toggleReconcile(accountId) { expandedReconcileAccountId = expandedReconcileAccountId === accountId ? null : accountId; if (expandedReconcileAccountId) stmtAccountId = null; renderAccountsView(); }
 function ensureAdjustmentCategory(type, bucket) {
   let cat = db.categories.find((c) => c.name === "Balance Adjustment" && c.type === type && (c.bucket || "personal") === bucket);
@@ -2247,7 +2316,7 @@ function submitReconcile(accountId) {
   db.reconciliations.push({ id: uid(), accountId, date: dateStr, actualBalance, computedBefore: computed, diff });
   if (Math.abs(diff) >= 0.01) {
     const type = diff > 0 ? "income" : "expense";
-    const bucket = (getAccount(accountId) || {}).bucket || "personal";
+    const bucket = homeLedger(getAccount(accountId));
     const categoryId = ensureAdjustmentCategory(type, bucket);
     db.transactions.push({ id: uid(), type, date: dateStr, accountId, categoryId, amount: Math.abs(diff), description: "Reconciliation adjustment", isReconciliation: true, bucket });
   }
@@ -2374,7 +2443,7 @@ function bookStatementAdjustment() {
   if (!acc || !f.openingOk || f.unticked.length || f.unexplained === null || Math.abs(f.unexplained) < 0.01) return;
   const diff = f.unexplained;
   if (!confirm(`Book ${fmtMoney(diff, acc.currency)} as a "Statement adjustment" on ${acc.name}, dated ${lastDayOf(stmtMonth)}?\n\nOnly do this if you really can't find the missing entry. The adjustment changes the account balance by exactly this amount.`)) return;
-  const bucket = acc.bucket || "personal";
+  const bucket = homeLedger(acc);
   const type = diff > 0 ? "income" : "expense";
   const date = lastDayOf(stmtMonth);
   db.transactions.push({ id: uid(), type, date, accountId: acc.id, categoryId: ensureAdjustmentCategory(type, bucket), amount: Math.abs(diff), description: "Statement adjustment", isReconciliation: true, bucket, clearedOn: stmtMonth });
@@ -2389,7 +2458,7 @@ function bookStatementAdjustment() {
 function addMissingStatementEntry() {
   const acc = getAccount(stmtAccountId);
   if (!acc) return;
-  setTransactionsLedger(acc.bucket || "personal");
+  setTransactionsLedger(homeLedger(acc));
   switchView("transactions");
   txAccountSelect.value = acc.id;
   const today = todayISO();
@@ -2431,7 +2500,7 @@ function renderStatementPanel(a) {
 
   const tableRows = f.rows.length ? f.rows.map((t) => {
     const on = t.clearedOn === m;
-    return `<tr class="${on ? "" : "stmt-row-off"}"><td><input type="checkbox" ${on ? "checked" : ""} onchange="toggleCleared('${t.id}', this.checked)" title="Tick if this entry is on the bank statement"></td><td style="white-space:nowrap;" title="${t.date}">${t.date.slice(8)}</td><td>${t.transferId ? "⇄ " : ""}${t.description || categoryDisplayName(getCategory(t.categoryId))}<div class="stmt-muted" style="font-size:12px;">${categoryDisplayName(getCategory(t.categoryId))}</div></td><td class="amount ${t.type}" style="white-space:nowrap;">${t.type === "income" ? "+" : "-"}${fm(t.amount)}</td></tr>`;
+    return `<tr class="${on ? "" : "stmt-row-off"}"><td><input type="checkbox" ${on ? "checked" : ""} onchange="toggleCleared('${t.id}', this.checked)" title="Tick if this entry is on the bank statement"></td><td style="white-space:nowrap;" title="${t.date}">${t.date.slice(8)}</td><td>${t.transferId ? "⇄ " : ""}${t.description || categoryDisplayName(getCategory(t.categoryId))}<div class="stmt-muted" style="font-size:12px;">${categoryDisplayName(getCategory(t.categoryId))}${a.bucket === "shared" ? " · " + ledgerLabel(t.bucket) : ""}</div></td><td class="amount ${t.type}" style="white-space:nowrap;">${t.type === "income" ? "+" : "-"}${fm(t.amount)}</td></tr>`;
   }).join("") : `<tr><td colspan="4" class="empty-state">No entries on ${a.name} in ${monthLabel(m)}.</td></tr>`;
 
   const summary = f.bankOpening !== null && f.bankClosing !== null ? `<div class="stmt-summary">
@@ -2495,7 +2564,7 @@ function renderAccountsView() {
   if (prevTo) cTo.value = prevTo;
   else {
     const fromAcc = getAccount(cFrom.value);
-    const opposite = db.accounts.find((a) => (a.bucket || "personal") !== ((fromAcc && fromAcc.bucket) || "personal"));
+    const opposite = fromAcc && db.accounts.find((a) => a.id !== fromAcc.id && crossSides(fromAcc, a));
     if (opposite) cTo.value = opposite.id;
   }
   if (!document.getElementById("crossDate").value) document.getElementById("crossDate").value = todayISO();
@@ -2513,13 +2582,14 @@ function renderAccountsView() {
       return `<div class="account-card">
         <div class="account-card-top">
           <div>
-            <div class="account-name-row"><span class="cat-dot" style="background:${a.color}"></span>${a.name}<span class="account-type-badge">${accountTypeLabel(a.type)}</span><span class="account-type-badge">${a.bucket === "business" ? "Business" : "Personal"}</span>${a.excludeFromBalance ? `<span class="account-type-badge" title="This account's balance is left out of Total Balance. Its transactions still count as income/expense.">not in total</span>` : ""}</div>
+            <div class="account-name-row"><span class="cat-dot" style="background:${a.color}"></span>${a.name}<span class="account-type-badge">${accountTypeLabel(a.type)}</span><span class="account-type-badge"${a.bucket === "shared" ? ` title="Used for both business and personal. Its one balance is counted in Total Business Balance."` : ""}>${ledgerLabel(a.bucket)}</span>${a.excludeFromBalance ? `<span class="account-type-badge" title="This account's balance is left out of Total Balance. Its transactions still count as income/expense.">not in total</span>` : ""}</div>
             <div class="account-balance amount ${bal < 0 ? "expense" : "income"}">${fmtMoney(bal, a.currency)}</div>
             <div class="account-meta">${lastRec ? "Last reconciled: " + lastRec : "Not reconciled yet"}</div>
             <div class="account-meta">Statements: ${recent}</div>
           </div>
           <div class="account-actions">
             <button class="icon-link" onclick="toggleAccountExclude('${a.id}')" title="Accounts can't be edited, so this toggles directly from the card.">${a.excludeFromBalance ? "Include in total" : "Exclude from total"}</button>
+            <button class="icon-link" onclick="toggleAccountShared('${a.id}')" title="A shared account can be used for both business and personal entries">${a.bucket === "shared" ? "Stop sharing" : "Make shared"}</button>
             <button class="icon-link" onclick="toggleStatement('${a.id}')" title="Tick this account's entries off against your bank statement, month by month">${stmtOpen ? "Close check" : "Statement check"}</button>
             <button class="icon-link" onclick="toggleReconcile('${a.id}')">${isOpen ? "Cancel" : "Reconcile"}</button>
             <button class="icon-link danger" onclick="deleteAccount('${a.id}')">Delete</button>
@@ -2594,7 +2664,7 @@ function clearCategorySearch(searchEl, hintEl) {
 }
 function populateAccountSelect(selectEl, includeAll, bucket) {
   let html = includeAll ? `<option value="">All Accounts</option>` : "";
-  html += db.accounts.filter((a) => !bucket || a.bucket === bucket).map((a) => `<option value="${a.id}">${a.name}</option>`).join("");
+  html += db.accounts.filter((a) => !bucket || accountInLedger(a, bucket)).map((a) => `<option value="${a.id}">${a.name}</option>`).join("");
   selectEl.innerHTML = html;
 }
 const txTypeSelect = document.getElementById("txType");
@@ -3058,6 +3128,7 @@ function renderTransactionsView() {
   if (prevTo) trTo.value = prevTo;
   else if (trTo.options.length > 1 && trTo.value === trFrom.value) trTo.selectedIndex = 1;
   updateBizDetailRow();
+  renderInbox();
   if (!document.getElementById("trDate").value) document.getElementById("trDate").value = todayISO();
   if (!document.getElementById("txDate").value) document.getElementById("txDate").value = todayISO();
   renderTransactionsTable();
@@ -3155,8 +3226,9 @@ function renderTransactionsTable() {
    A view across BOTH ledgers — the Transactions tab can only show one at a time, which splits a
    Business <-> Personal transfer in two. Only for looking back: transfers are still created with the
    existing forms (Transactions tab, same ledger; Accounts tab, Business <-> Personal). */
-const ledgerOf = (accountId) => ((getAccount(accountId) || {}).bucket || "personal");
-const ledgerBadge = (accountId) => `<span class="tr-ledger">${ledgerOf(accountId) === "business" ? "Business" : "Personal"}</span>`;
+/* Which side one half of a transfer is on: its account's, or its own when the account is shared (3.21). */
+const sideOfTx = (t) => { const b = (getAccount(t.accountId) || {}).bucket || "personal"; return b === "shared" ? (t.bucket || "personal") : b; };
+const ledgerBadge = (t) => `<span class="tr-ledger">${ledgerLabel(sideOfTx(t))}</span>`;
 const accName = (id) => (getAccount(id) || {}).name || "?";
 /* The tab's two settings (3.20) and what the list shows right now, so Download CSV exports exactly that. */
 let trKind = "business-personal", trMonth = "";
@@ -3169,7 +3241,7 @@ function transferPairs() {
   const pairs = [];
   groups.forEach((rows, id) => {
     const out = rows.find((t) => t.type === "expense"), inn = rows.find((t) => t.type === "income");
-    if (rows.length === 2 && out && inn) pairs.push({ id, out, inn, kind: [ledgerOf(out.accountId), ledgerOf(inn.accountId)].sort().join("-") });
+    if (rows.length === 2 && out && inn) pairs.push({ id, out, inn, kind: [sideOfTx(out), sideOfTx(inn)].sort().join("-") });
   });
   return pairs;
 }
@@ -3190,8 +3262,8 @@ function renderTransfersView() {
   const line = (label, x) => `<span>${label} (${x.n})</span><span class="amount"><strong>${fmtMoney(x.total, base)}</strong></span>`;
   let summary, skipped;
   if (trKind === "business-personal") {
-    const toPers = sumOf(rows.filter((p) => ledgerOf(p.out.accountId) === "business"));
-    const toBiz = sumOf(rows.filter((p) => ledgerOf(p.out.accountId) === "personal"));
+    const toPers = sumOf(rows.filter((p) => sideOfTx(p.out) === "business"));
+    const toBiz = sumOf(rows.filter((p) => sideOfTx(p.out) === "personal"));
     summary = line("Business → Personal", toPers) + line("Personal → Business", toBiz);
     skipped = toPers.skipped + toBiz.skipped;
   } else {
@@ -3207,7 +3279,7 @@ function renderTransfersView() {
     const note = p.out.description || p.inn.description || "";
     /* Two columns only, date inside the first, so the amount stays visible on a 375px phone. */
     return `<tr><td><div class="stmt-muted" style="font-size:12px;">${p.out.date}${p.inn.date !== p.out.date ? ` · arrived ${p.inn.date}` : ""}</div>` +
-      `<span class="tr-side"><strong>${accName(p.out.accountId)}</strong>${ledgerBadge(p.out.accountId)}</span> → <span class="tr-side"><strong>${accName(p.inn.accountId)}</strong>${ledgerBadge(p.inn.accountId)}</span>${note ? `<div class="stmt-muted" style="font-size:12px;">${note}</div>` : ""}</td>` +
+      `<span class="tr-side"><strong>${accName(p.out.accountId)}</strong>${ledgerBadge(p.out)}</span> → <span class="tr-side"><strong>${accName(p.inn.accountId)}</strong>${ledgerBadge(p.inn)}</span>${note ? `<div class="stmt-muted" style="font-size:12px;">${note}</div>` : ""}</td>` +
       `<td class="amount" style="white-space:nowrap;">${fmtMoney(p.out.amount, oc)}${oc !== ic ? `<div class="stmt-muted" style="font-size:12px;">→ ${fmtMoney(p.inn.amount, ic)}</div>` : ""}</td></tr>`;
   }).join("") : `<tr><td colspan="2" class="empty-state">No ${trKind === "business-personal" ? "Business ↔ Personal" : "Personal ↔ Personal"} transfers in ${monthLabel(trMonth)}.</td></tr>`;
 }
@@ -3237,8 +3309,185 @@ document.getElementById("trPrevMonth").addEventListener("click", () => { trMonth
 document.getElementById("trNextMonth").addEventListener("click", () => { trMonth = shiftMonth(trMonth || monthKey(todayISO()), 1); renderTransfersView(); });
 document.querySelectorAll("#trKindToggle .ledger-btn").forEach((b) => b.addEventListener("click", () => { trKind = b.dataset.kind; renderTransfersView(); }));
 
-/* ================= BUDGETS ================= */
-let budgetMonth = monthKey(todayISO());
+/* ================= BANK ALERTS — TO REVIEW (Section 3.22) =================
+   A script in the user's own Sheet copies new bank-alert emails into the "Inbox" tab. The app only
+   READS that tab; what it stores is the decision made on each alert (db.inboxdone). Nothing becomes a
+   transaction until Add or Transfer is pressed. */
+const INBOX_TAB = "Inbox", INBOX_FIRST = 5;
+let inboxRows = [], inboxShowAll = false;
+/* What has been picked or typed on each row so far, so a background sync can't wipe it. */
+const inboxDraft = {};
+
+/* Email text is untrusted: without these characters it cannot become markup anywhere it is shown. */
+const cleanAlertText = (s) => String(s === undefined || s === null ? "" : s).replace(/[<>"`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+const escAttr = (s) => String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function parseInboxRows(values) {
+  const header = values[0] || [], seen = new Set(), out = [];
+  values.slice(1).forEach((v) => {
+    const r = {};
+    header.forEach((h, i) => { r[h] = v[i] === undefined ? "" : String(v[i]); });
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(r.id || "") || seen.has(r.id)) return;
+    seen.add(r.id);
+    const amount = parseFloat((r.amount || "").replace(/,/g, ""));
+    const row = { id: r.id, date: /^\d{4}-\d{2}-\d{2}$/.test(r.date || "") ? r.date : "", account: cleanAlertText(r.account), type: r.type,
+      amount, currency: /^[A-Z]{3}$/.test(r.currency || "") ? r.currency : "PKR", details: cleanAlertText(r.details), kind: r.kind === "bill" ? "bill" : "" };
+    if (r.kind === "check" || !row.date || !(amount > 0) || (r.type !== "income" && r.type !== "expense")) row.kind = "check";
+    out.push(row);
+  });
+  return out;
+}
+
+/* Runs after a finished sync, on its own, so a missing tab (script not installed) or a failed read can
+   never fail or disturb the sync. */
+async function readInbox() {
+  try {
+    const data = await sheetsFetch(`/values/${INBOX_TAB}!A:Z`);
+    inboxRows = parseInboxRows((data && data.values) || []);
+  } catch (err) {
+    if (!/error 400/.test(String(err && err.message))) return;   // offline etc. — keep what is shown
+    inboxRows = [];                                              // this Sheet has no Inbox tab
+  }
+  if (!lockedNow) renderInbox();
+}
+
+function inboxPending() {
+  const done = new Set((db.inboxdone || []).map((d) => d.id)), txIds = new Set(db.transactions.map((t) => t.id));
+  return inboxRows.filter((r) => !done.has(r.id) && !txIds.has("bank-" + r.id)).sort((a, b) => a.date.localeCompare(b.date));
+}
+function inboxState(r) {
+  if (!inboxDraft[r.id]) {
+    const a = db.accounts.find((x) => (x.name || "").trim().toLowerCase() === r.account.toLowerCase());
+    inboxDraft[r.id] = { acc: a ? a.id : "", side: "", cat: "", note: "", amount: "", other: "", transfer: false };
+  }
+  return inboxDraft[r.id];
+}
+/* The alert's amount, or the typed one when the bank's currency isn't the account's. NaN = not known yet. */
+function inboxAmount(r, st) { return !st.acc || accountCurrency(st.acc) === r.currency ? r.amount : parseFloat(st.amount); }
+/* The side an account's half is booked on; a shared account uses the Business/Personal choice (3.21). */
+function inboxSide(accId, st) { const a = getAccount(accId); return !a ? "" : a.bucket === "shared" ? st.side : (a.bucket || "personal"); }
+const isCardBill = (r) => r.kind === "bill" || (r.type === "expense" && /credit\s*card.*\b(bill|payment)|card\s*bill/i.test(r.details));
+
+/* A hint only: same account, direction and amount within 2 days either way. */
+function inboxDuplicate(r, accId, amount) {
+  const day = (d) => Date.parse(d + "T00:00:00Z") / 86400000;
+  return db.transactions.find((t) => t.accountId === accId && t.type === r.type && t.date && Math.abs(t.amount - amount) < 0.01 && Math.abs(day(t.date) - day(r.date)) <= 2);
+}
+
+function setInbox(id, field, value) {
+  const st = inboxDraft[id];
+  if (!st) return;
+  st[field] = value;
+  if (field === "acc" || field === "side") st.cat = "";
+  /* Typed boxes don't redraw: that would replace the button being clicked as the box loses focus. */
+  if (field !== "cat" && field !== "note" && field !== "amount") renderInbox();
+}
+
+function renderInbox() {
+  const card = document.getElementById("inboxCard"), wrap = document.getElementById("inboxList");
+  if (!card || !wrap) return;
+  const rows = inboxPending();
+  card.style.display = rows.length ? "" : "none";
+  document.getElementById("inboxCount").textContent = rows.length;
+  if (!rows.length) { wrap.innerHTML = ""; return; }
+  const focused = wrap.contains(document.activeElement) ? document.activeElement.id : "";
+  const shown = inboxShowAll ? rows : rows.slice(0, INBOX_FIRST);
+  const accOptions = (skip) => db.accounts.filter((a) => a.id !== skip).map((a) => `<option value="${a.id}">${a.name}</option>`).join("");
+
+  wrap.innerHTML = shown.map((r) => {
+    if (r.kind === "check") return `<div class="inbox-row">
+      <div class="inbox-top"><span><strong>${r.date}</strong> ${r.account} · ${r.details}</span></div>
+      <div class="inbox-flag">This email couldn't be read. Open it in Gmail and enter it by hand, then press Ignore.</div>
+      <div class="inbox-actions" style="margin-top:8px;"><button type="button" class="plain" onclick="ignoreInbox('${r.id}')">Ignore</button></div></div>`;
+    const st = inboxState(r), amount = inboxAmount(r, st);
+    const dup = st.acc && amount > 0 ? inboxDuplicate(r, st.acc, amount) : null;
+    const own = getAccount(st.acc), other = st.transfer ? getAccount(st.other) : null;
+    const needsSide = (own && own.bucket === "shared") || (other && other.bucket === "shared");
+    const side = inboxSide(st.acc, st);
+    const flags = (dup ? `<div class="inbox-flag">⚠ Looks already entered: ${dup.date}${dup.description ? " · " + dup.description : ""}</div>` : "") +
+      (isCardBill(r) ? `<div class="inbox-flag">Card bill payment, not a new expense. Press Ignore, or Transfer if another account of yours paid it.</div>` : "");
+    return `<div class="inbox-row">
+      <div class="inbox-top"><span><strong>${r.date}</strong> ${r.details}</span><span class="amount ${r.type}">${r.type === "income" ? "+" : "-"}${fmtMoney(r.amount, r.currency)}</span></div>${flags}
+      <div class="inbox-fields">
+        <select id="inboxAcc-${r.id}" aria-label="Account" onchange="setInbox('${r.id}','acc',this.value)"><option value="">Account…</option>${accOptions("")}</select>
+        ${st.transfer ? `<select id="inboxOther-${r.id}" aria-label="Other account" onchange="setInbox('${r.id}','other',this.value)"><option value="">${r.type === "expense" ? "Went to…" : "Came from…"}</option>${accOptions(st.acc)}</select>` : ""}
+        ${needsSide ? `<select id="inboxSide-${r.id}" aria-label="Business or Personal" onchange="setInbox('${r.id}','side',this.value)"><option value="">Business or Personal?</option><option value="personal">Personal</option><option value="business">Business</option></select>` : ""}
+        ${st.acc && accountCurrency(st.acc) !== r.currency ? `<input type="number" step="0.01" min="0" id="inboxAmt-${r.id}" placeholder="Amount in ${accountCurrency(st.acc)}" value="${escAttr(st.amount)}" oninput="setInbox('${r.id}','amount',this.value)">` : ""}
+        ${st.transfer ? "" : `<select id="inboxCat-${r.id}" aria-label="Category" onchange="setInbox('${r.id}','cat',this.value)"><option value="">Category…</option>${side ? buildCategoryOptionsHtml(r.type, side) : ""}</select>`}
+        <input type="text" id="inboxNote-${r.id}" placeholder="Note (optional)" value="${escAttr(st.note)}" oninput="setInbox('${r.id}','note',this.value)">
+      </div>
+      <div class="inbox-actions">${st.transfer
+        ? `<button type="button" class="primary-btn" onclick="transferInbox('${r.id}')">Save transfer</button><button type="button" class="plain" onclick="setInbox('${r.id}','transfer',false)">Back</button>`
+        : `<button type="button" class="primary-btn" onclick="addInbox('${r.id}')">Add</button><button type="button" class="plain" onclick="setInbox('${r.id}','transfer',true)">Transfer</button><button type="button" class="plain" onclick="ignoreInbox('${r.id}')">Ignore</button>`}</div>
+    </div>`;
+  }).join("") + (rows.length > shown.length ? `<button type="button" class="icon-link" onclick="inboxShowAll=true;renderInbox()">Show ${rows.length - shown.length} more</button>` : "");
+
+  shown.forEach((r) => {
+    const st = inboxDraft[r.id];
+    if (!st || r.kind === "check") return;
+    [["inboxAcc-", "acc"], ["inboxOther-", "other"], ["inboxSide-", "side"], ["inboxCat-", "cat"]].forEach(([prefix, field]) => {
+      const el = document.getElementById(prefix + r.id);
+      if (el) { el.value = st[field]; if (el.selectedIndex < 0) { el.value = ""; st[field] = ""; } }
+    });
+  });
+  if (focused) { const el = document.getElementById(focused); if (el) el.focus(); }
+}
+
+function finishInbox(id, status) {
+  db.inboxdone.push({ id, status, at: todayISO() });
+  delete inboxDraft[id];
+  saveData();
+  renderInbox(); renderTransactionsTable();
+}
+/* The checks Add and Transfer share. Returns the row, its state and the amount, or null after an alert. */
+function inboxReady(id, otherToo) {
+  const r = inboxPending().find((x) => x.id === id);
+  if (!r || r.kind === "check") return null;
+  const st = inboxState(r), amount = inboxAmount(r, st);
+  if (!getAccount(st.acc)) { alert("Pick the account."); return null; }
+  if (otherToo && (!getAccount(st.other) || st.other === st.acc)) { alert("Pick the other account."); return null; }
+  if (!inboxSide(st.acc, st) || (otherToo && !inboxSide(st.other, st))) { alert("This is a shared account. Pick Business or Personal."); return null; }
+  if (!(amount > 0)) { alert(`The bank sent this in ${r.currency}. Type the amount in ${accountCurrency(st.acc)}.`); return null; }
+  return { r, st, amount };
+}
+
+function addInbox(id) {
+  const x = inboxReady(id, false);
+  if (!x) return;
+  const { r, st, amount } = x;
+  if (!st.cat) { alert("Pick a category."); return; }
+  if (isCardBill(r) && !confirm("This is a credit card bill payment. The purchases on the card are already entered one by one, so adding it would count that money twice.\n\nAdd it anyway?")) return;
+  const bucket = inboxSide(st.acc, st), description = st.note.trim() || r.details;
+  db.transactions.push({ id: "bank-" + r.id, type: r.type, bucket, date: r.date, accountId: st.acc, categoryId: st.cat, amount, description });
+  logAction(`Added ${bucket} ${r.type} from bank alert`, `${fmtMoney(amount, accountCurrency(st.acc))} · ${accName(st.acc)} · ${categoryDisplayName(getCategory(st.cat))}${description ? ` · "${description}"` : ""} · ${r.date}`);
+  finishInbox(id, "added");
+  toast("Transaction added");
+}
+
+function transferInbox(id) {
+  const x = inboxReady(id, true);
+  if (!x) return;
+  const { r, st, amount } = x;
+  if (accountCurrency(st.acc) !== accountCurrency(st.other)) { alert("These two accounts use different currencies. Enter this one with the Transfer form, then press Ignore here."); return; }
+  const otherType = r.type === "expense" ? "income" : "expense";
+  const from = r.type === "expense" ? st.acc : st.other, to = r.type === "expense" ? st.other : st.acc;
+  const description = st.note.trim() || `Transfer: ${accName(from)} → ${accName(to)}`, transferId = "bank-" + r.id;
+  const half = (hid, type, accountId) => { const bucket = inboxSide(accountId, st); return { id: hid, type, date: r.date, accountId, categoryId: ensureTransferCategory(type, bucket), amount, description, bucket, transferId }; };
+  db.transactions.push(half(transferId, r.type, st.acc), half(transferId + "-2", otherType, st.other));
+  logAction("Transfer from bank alert", `${fmtMoney(amount, accountCurrency(st.acc))} · ${accName(from)} → ${accName(to)} · ${r.date}`);
+  finishInbox(id, "transfer");
+  toast(`Transferred ${fmtMoney(amount, accountCurrency(from))} from ${accName(from)} to ${accName(to)}`);
+}
+
+function ignoreInbox(id) {
+  const r = inboxPending().find((x) => x.id === id);
+  if (!r) return;
+  logAction("Ignored bank alert", `${r.kind === "check" ? "could not be read" : fmtMoney(r.amount, r.currency)} · ${r.account} · ${r.details} · ${r.date}`);
+  finishInbox(id, "ignored");
+  toast("Ignored");
+}
+
+/* ================= BUDGETS ================= */let budgetMonth = monthKey(todayISO());
 document.getElementById("budgetPrevMonth").addEventListener("click", () => { budgetMonth = shiftMonth(budgetMonth, -1); renderBudgetsView(); });
 document.getElementById("budgetNextMonth").addEventListener("click", () => { budgetMonth = shiftMonth(budgetMonth, 1); renderBudgetsView(); });
 function renderBudgetsView() {
@@ -3438,7 +3687,7 @@ function renderFyBudgets(fyMonths) {
 
 function renderFyAccounts() {
   const wrap = document.getElementById("fyAccountBody");
-  const ledgerAccounts = db.accounts.filter((a) => (a.bucket || "personal") === yearlyLedger);
+  const ledgerAccounts = db.accounts.filter((a) => accountInLedger(a, yearlyLedger));
   if (ledgerAccounts.length === 0) { wrap.innerHTML = `<tr><td colspan="5" class="empty-state">No ${yearlyLedger} accounts yet.</td></tr>`; return; }
   const fyStartDate = `${fyStartMonth}-01`;
   const fyEndExclusive = `${shiftMonth(fyStartMonth, 12)}-01`;
@@ -3688,6 +3937,9 @@ const SHEET_TABS = {
   Budgets: ["id", "categoryId", "month", "amount"],
   Reconciliations: ["id", "accountId", "date", "actualBalance", "computedBefore", "diff"],
   Statements: ["id", "accountId", "month", "openingBalance", "closingBalance", "status", "checkedAt"],
+  /* Decisions on bank alerts. The alerts themselves are in the "Inbox" tab, which must NEVER be listed
+     here: this table is what the app writes and clears, and Inbox belongs to the script (3.22). */
+  InboxDone: ["id", "status", "at"],
   Logs: ["id", "at", "device", "action", "detail"],
   Settings: ["key", "value"],
 };
@@ -3822,6 +4074,7 @@ function coerceTypesFromSheet(raw) {
      A blank balance stays null ("not typed yet"), never 0 — 0 is a real balance. */
   const balOrNull = (v) => { const n = parseFloat(v); return v === "" || v === undefined || v === null || !Number.isFinite(n) ? null : n; };
   const statements = (raw.Statements || []).filter((r) => r.id).map((r) => ({ id: r.id, accountId: r.accountId, month: String(r.month || ""), openingBalance: balOrNull(r.openingBalance), closingBalance: balOrNull(r.closingBalance), status: r.status === "matched" ? "matched" : "open", checkedAt: String(r.checkedAt || "") }));
+  const inboxdone = (raw.InboxDone || []).filter((r) => r.id).map((r) => ({ id: String(r.id), status: ["added", "transfer", "ignored"].includes(r.status) ? r.status : "ignored", at: String(r.at || "") }));
   /* A sheet with no Logs tab yet yields an empty log rather than an error; the tab is created on the
      next push by ensureSheetStructure (3.17). */
   const logs = (raw.Logs || []).filter((r) => r.id).map((r) => ({ id: r.id, at: String(r.at || ""), device: String(r.device || ""), action: String(r.action || ""), detail: String(r.detail || "") })).slice(-LOG_LIMIT);
@@ -3833,7 +4086,7 @@ function coerceTypesFromSheet(raw) {
     const rh = settingRow("recoveryHash"), rs = settingRow("recoverySalt");
     if (rh && rs) { settings.recoveryHash = String(rh); settings.recoverySalt = String(rs); }
   }
-  return { categories, accounts, transactions, budgets, reconciliations, statements, logs, settings };
+  return { categories, accounts, transactions, budgets, reconciliations, statements, inboxdone, logs, settings };
 }
 
 /* ===================== Three-way merge (Section 5.1) =====================
@@ -3842,8 +4095,8 @@ function coerceTypesFromSheet(raw) {
    after I sync" data loss. Every record already carries a unique id, so the two sides can be
    reconciled instead of one winning wholesale. */
 
-const MERGE_LISTS = ["categories", "accounts", "transactions", "budgets", "reconciliations", "statements"];
-const MERGE_TAB = { categories: "Categories", accounts: "Accounts", transactions: "Transactions", budgets: "Budgets", reconciliations: "Reconciliations", statements: "Statements" };
+const MERGE_LISTS = ["categories", "accounts", "transactions", "budgets", "reconciliations", "statements", "inboxdone"];
+const MERGE_TAB = { categories: "Categories", accounts: "Accounts", transactions: "Transactions", budgets: "Budgets", reconciliations: "Reconciliations", statements: "Statements", inboxdone: "InboxDone" };
 
 function loadSnapshot() {
   try { const raw = storeGet(CLOUD_SNAPSHOT_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -3873,6 +4126,7 @@ function recordLabel(listKey, r) {
   if (listKey === "transactions") return `${r.date || ""} ${r.description || "(no description)"} ${r.amount || 0}`.trim();
   if (listKey === "budgets") return `budget ${r.month || ""}`;
   if (listKey === "statements") return `statement ${r.month || ""}`;
+  if (listKey === "inboxdone") return `bank alert ${r.status || ""} ${r.at || ""}`;
   return r.name || r.date || r.id;
 }
 
@@ -4029,7 +4283,7 @@ async function syncWithSheetNow(opts) {
      work of any kind on this device (a single added account or category would have left a log), the
      Sheet is simply adopted whole — which is what the old sign-in flow did for this case. */
   const untouched = !loadSnapshot() && db.transactions.length === 0 && (db.logs || []).length === 0 &&
-    db.budgets.length === 0 && db.reconciliations.length === 0 && (db.statements || []).length === 0;
+    db.budgets.length === 0 && db.reconciliations.length === 0 && (db.statements || []).length === 0 && (db.inboxdone || []).length === 0;
   const sheetHasData = sheetData.transactions.length > 0 || sheetData.accounts.length > 0;
   let result, guardLog = null;
   if (untouched && sheetHasData) {
@@ -4090,6 +4344,7 @@ async function syncWithSheetNow(opts) {
   lastSyncError = null;
   lastSyncStats = stats;
   storeSet(LAST_SYNC_KEY, JSON.stringify({ at: lastSyncedAt.toISOString(), stats }));
+  await readInbox();   // read-only, and never throws (3.22)
   return stats;
 }
 
